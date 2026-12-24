@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eloforces"
+version = "2.0.0"
+description = "Personalized Codeforces duel CLI & Kitty-friendly TUI for serious practice"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "click>=8.1",
+    "prompt_toolkit>=3.0",
+    "requests>=2.31",
+]
+
+[project.scripts]
+eloforces = "eloforces.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["eloforces*"]
+
