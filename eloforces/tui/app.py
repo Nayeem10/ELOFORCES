@@ -250,43 +250,38 @@ class EloForcesTUI(
         header_rows = 0
 
         if show_side:
-            # Match exact outer height of left panel!
-            outer_h = len(left_lines)
-            inner_h = max(1, outer_h - 2)
-            inner_w = max(8, right_w - 4)
+            # Borderless right-side pixel art with fixed height AND fixed y position (independent of left panel)
+            header_rows = 1 if use_outer_header else 0
+            left_h = len(left_lines)
+            fixed_art_row = 2  # 1-indexed screen row (always anchored just below header line)
+            art_pad_top = max(0, fixed_art_row - (header_rows + 1))
+            max_screen_art_h = max(4, rows - fixed_art_row - (1 if self.message else 0))
+            art_h = min(int(self.cfg.ui.side_art_height), max_screen_art_h)
             mood = self._side_mood()
             side_gif_path, is_pixel, should_loop = self._active_gif_slot(for_side_panel=True)
-            use_kitty_gif = bool(side_gif_path) and self._gif.is_supported and inner_h >= 4
+            use_kitty_gif = bool(side_gif_path) and self._gif.is_supported and art_h >= 4
 
             if use_kitty_gif:
-                # Leave blank canvas inside border; Kitty draws crisp pixel-art GIF centered over it
-                art_lines = [" " * inner_w for _ in range(inner_h)]
+                # Leave blank canvas on the right; Kitty draws crisp transparent GIF over it
+                art_lines = [" " * right_w for _ in range(art_h)]
             else:
-                # Preserve square aspect ratio and center pixel art in the middle of the right side
-                art_w = min(inner_w, max(2, inner_h * 2))
-                pad_l = (inner_w - art_w) // 2
-                pad_r = inner_w - art_w - pad_l
-                raw_art = pixel_art.render_halfblock_art(
-                    art_w,
-                    inner_h,
+                art_lines = pixel_art.render_halfblock_art(
+                    right_w,
+                    art_h,
                     self._tick,
                     mood=mood,
                     theme=self.theme,
                     color_enabled=True,
                 )
-                art_lines = [(" " * pad_l) + ln + (" " * pad_r) for ln in raw_art]
-            right_box = render_box(
-                art_lines,
-                title="",
-                width=right_w,
-                theme=self.theme,
-                border_style=self.cfg.ui.border,
-            )
-            right_lines = right_box.split("\n")
-            merged = [f"{l}  {r}" for l, r in zip(left_lines, right_lines)]
+
+            right_total_h = art_pad_top + art_h
+            canvas_h = max(left_h, right_total_h)
+            padded_left = left_lines + ([" " * left_w] * max(0, canvas_h - left_h))
+            art_pad_bot = max(0, canvas_h - right_total_h)
+            padded_right = ([" " * right_w] * art_pad_top) + art_lines + ([" " * right_w] * art_pad_bot)
+            merged = [f"{l}  {r}" for l, r in zip(padded_left, padded_right)]
             total_w = left_w + 2 + right_w
             if use_outer_header:
-                header_rows = 1
                 out = f" {self._render_header(total_w)}\n" + "\n".join(merged)
             else:
                 out = "\n".join(merged)
@@ -294,14 +289,14 @@ class EloForcesTUI(
             if use_kitty_gif:
                 gif_spec = {
                     "path": side_gif_path,
-                    "row": header_rows + 2,           # 1-indexed first inner row
-                    "col": left_w + 5,                # left_w + 2(gap) + 1(border) + 1(pad) + 1(1-idx)
-                    "max_rows": inner_h,
-                    "max_cols": inner_w,
+                    "row": fixed_art_row,  # Always fixed, never shifts with left panel height
+                    "col": left_w + 3,     # left_w + 2(gap) + 1(1-idx), no border
+                    "max_rows": art_h,
+                    "max_cols": right_w,
                     "loop": should_loop,
                     "pixelated": is_pixel,
                     "exact_fill": False,
-                    "center_in_cols": inner_w,
+                    "center_in_cols": right_w,
                 }
         else:
             if use_outer_header:

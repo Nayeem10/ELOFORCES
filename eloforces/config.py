@@ -100,6 +100,7 @@ class UIConfig:
     animation_style: str = "cat"  # cat | flame | pulse | none
     side_art: bool = True
     side_art_min_width: int = 100
+    side_art_height: int = 12
     side_gif: str = ""
     duel_gif: str = ""
     ac_gif: str = ""
@@ -146,6 +147,7 @@ CONFIG_KEY_DOCS: dict[str, tuple[str, str]] = {
     "ui.animation_style": ("anim", f"Built-in duel sprite style: {', '.join(VALID_ANIM_STYLES)}"),
     "ui.side_art": ("bool", "Show animated pixel-art panel on the right in wide/fullscreen windows"),
     "ui.side_art_min_width": ("int", "Minimum terminal width (cols) to show the right pixel-art panel"),
+    "ui.side_art_height": ("int", "Fixed height (rows) for the borderless right-side pixel art (4..30)"),
     "ui.side_gif": ("str", "Optional custom GIF/image for the fullscreen right-side pixel-art panel"),
     "ui.duel_gif": ("str", "Optional GIF/image path looped in Kitty while a duel runs"),
     "ui.ac_gif": ("str", "Optional GIF/image path shown in Kitty on AC"),
@@ -218,6 +220,7 @@ def load_config() -> AppConfig:
     cfg.ui.gif_height = max(4, min(20, int(cfg.ui.gif_height)))
     cfg.ui.compact_width = max(40, int(cfg.ui.compact_width))
     cfg.ui.side_art_min_width = max(84, int(cfg.ui.side_art_min_width))
+    cfg.ui.side_art_height = max(4, min(30, int(cfg.ui.side_art_height)))
     return cfg
 
 
@@ -266,6 +269,7 @@ def save_config(cfg: AppConfig) -> Path:
             f"animation_style = {_toml_value(cfg.ui.animation_style)}",
             f"side_art = {_toml_value(cfg.ui.side_art)}",
             f"side_art_min_width = {_toml_value(cfg.ui.side_art_min_width)}",
+            f"side_art_height = {_toml_value(cfg.ui.side_art_height)}",
             f"side_gif = {_toml_value(cfg.ui.side_gif)}",
             f"duel_gif = {_toml_value(cfg.ui.duel_gif)}",
             f"ac_gif = {_toml_value(cfg.ui.ac_gif)}",
@@ -323,6 +327,8 @@ def set_config_value(cfg: AppConfig, dotted_key: str, raw_value: str) -> Any:
             raise ValueError("compact_width must be >= 40.")
         if dotted_key == "ui.side_art_min_width" and value < 84:
             raise ValueError("side_art_min_width must be >= 84 columns.")
+        if dotted_key == "ui.side_art_height" and not (4 <= value <= 30):
+            raise ValueError("side_art_height must be between 4 and 30 rows.")
         if dotted_key == "ui.gif_height" and not (4 <= value <= 20):
             raise ValueError("gif_height must be between 4 and 20 rows.")
     elif kind == "float":

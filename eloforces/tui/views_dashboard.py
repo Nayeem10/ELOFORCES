@@ -248,7 +248,8 @@ class DashboardViewsMixin:
             f"  Notifications:  {'on' if self.cfg.ui.notifications else 'off'}  {self._c('[n] toggle', self.theme.muted)}",
             f"  Animations:     {'on' if self.cfg.ui.animations else 'off'} ({self.cfg.ui.animation_style})  "
             f"{self._c('[a] toggle · [m] style', self.theme.muted)}",
-            f"  Side art panel: {'on' if self.cfg.ui.side_art else 'off'} (min width {self.cfg.ui.side_art_min_width} cols)  "
+            f"  Side art:       {'on' if self.cfg.ui.side_art else 'off'} "
+            f"(height {self.cfg.ui.side_art_height}r, min width {self.cfg.ui.side_art_min_width} cols)  "
             f"{self._c('[v] toggle', self.theme.muted)}",
             f"  Kitty GIF:      {'ready' if check_media_status()['kitty_gif_ready'] else 'unavailable'} "
             f"(side: {'set' if self.cfg.ui.side_gif else 'built-in'}, duel: {'set' if self.cfg.ui.duel_gif else '—'})",
