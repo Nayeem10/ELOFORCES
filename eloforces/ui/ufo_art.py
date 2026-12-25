@@ -202,23 +202,34 @@ def _draw_ellipse_inverse(
     shader,
 ) -> None:
     """Inverse-mapped rotated ellipse: ZERO pinhole gaps, crisp comic outlines."""
-    rad = math.hypot(rx, ry) + abs(offset_y) + 3.0
-    min_x, max_x = max(0, int(math.floor(cx - rad))), min(ART_W - 1, int(math.ceil(cx + rad)))
-    min_y, max_y = max(0, int(math.floor(cy - rad))), min(ART_H - 1, int(math.ceil(cy + rad)))
+    # Bound tightly around the actual rotated ellipse center instead of (cx, cy).
+    scale_out = 1.12  # sqrt(1.24)
+    erx, ery = rx * scale_out, ry * scale_out
+    ecx = cx - offset_y * sin_a
+    ecy = cy + offset_y * cos_a
+    hx = math.hypot(erx * cos_a, ery * sin_a) + 1.5
+    hy = math.hypot(erx * sin_a, ery * cos_a) + 1.5
+    min_x, max_x = max(0, int(math.floor(ecx - hx))), min(ART_W - 1, int(math.ceil(ecx + hx)))
+    min_y, max_y = max(0, int(math.floor(ecy - hy))), min(ART_H - 1, int(math.ceil(ecy + hy)))
+    inv_rx = 1.0 / rx
+    inv_ry = 1.0 / ry
     for y in range(min_y, max_y + 1):
+        row = cv[y]
         dy = y - cy
+        dy_sa = dy * sin_a
+        dy_ca = dy * cos_a
         for x in range(min_x, max_x + 1):
             dx = x - cx
             # Inverse rotate into local UFO coordinates
-            lx = dx * cos_a + dy * sin_a
-            ly = -dx * sin_a + dy * cos_a
-            ny = (ly - offset_y) / ry
-            nx = lx / rx
+            lx = dx * cos_a + dy_sa
+            ly = -dx * sin_a + dy_ca
+            ny = (ly - offset_y) * inv_ry
+            nx = lx * inv_rx
             d = nx * nx + ny * ny
             if d <= 1.24:
                 ch = shader(lx, ly, d)
                 if ch:
-                    cv[y][x] = ch
+                    row[x] = ch
 
 
 def draw_ufo(
@@ -235,6 +246,7 @@ def draw_ufo(
     beacon: bool = False,
     cracked: bool = False,
     scale: float = 1.0,
+    flicker: float | None = None,
 ) -> None:
     """Draw the comic saucer UFO faithfully inspired by the reference image."""
     ang = math.radians(angle_deg)
@@ -247,8 +259,8 @@ def draw_ufo(
 
     # 1. Thruster flame shooting cleanly out of the belly nozzle (+y local)
     if flame_style != "off" and flame_power > 0.05:
-        flicker = (0.90, 1.08, 0.96, 1.15)[frame % 4]
-        flen = 10.5 * flame_power * flicker * s
+        flk = (0.90, 1.08, 0.96, 1.15)[frame % 4] if flicker is None else flicker
+        flen = 10.5 * flame_power * flk * s
         if flame_style == "ac":
             outer_c, mid_c, core_c, tip_c = "G", "g", "w", "y"
         elif flame_style == "overdrive":
@@ -387,7 +399,7 @@ def draw_ufo(
                 return "o"
             if d > 0.68:
                 ang_n = math.atan2(ly - 3.8 * s, lx)
-                tooth = int((ang_n + math.pi) * 6.0 + frame * 0.5) % 2
+                tooth = (int((ang_n + math.pi) * 6.0) + frame) % 2
                 return "V" if tooth == 0 else "v"
             return "G" if flame_style == "ac" else "p"
 

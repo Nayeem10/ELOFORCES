@@ -116,11 +116,6 @@ class BaseDatabase:
         with self.connect() as conn:
             conn.executescript(SCHEMA)
 
-    def get_meta(self, key: str, default: str = "") -> str:
-        with self.connect() as conn:
-            row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
-            return row["value"] if row else default
-
     def set_meta(self, key: str, value: str) -> None:
         with self.connect() as conn:
             conn.execute(

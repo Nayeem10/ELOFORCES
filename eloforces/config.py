@@ -287,6 +287,25 @@ def save_config(cfg: AppConfig) -> Path:
     return path
 
 
+def config_value_choices(key: str) -> list[str]:
+    """Return autocomplete/validation choices for discrete config keys."""
+    if key == "ui.theme":
+        return list(VALID_THEMES)
+    if key == "ui.border":
+        return list(VALID_BORDERS)
+    if key == "ui.icons":
+        return list(VALID_ICONS)
+    if key == "ui.animation_style":
+        return list(VALID_ANIM_STYLES)
+    if key == "duel.default_mode":
+        return list(VALID_MODES)
+    if key == "duel.seed_policy":
+        return list(VALID_SEED_POLICIES)
+    if key in CONFIG_KEY_DOCS and CONFIG_KEY_DOCS[key][0] == "bool":
+        return ["true", "false"]
+    return []
+
+
 def parse_bool(raw: str) -> bool:
     v = raw.strip().lower()
     if v in ("true", "1", "yes", "y", "on"):

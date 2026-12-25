@@ -97,8 +97,12 @@ def rating_window_for_mode(
 
     if min_override is not None:
         lo = min_override
+        if max_override is None and hi < lo:
+            hi = lo
     if max_override is not None:
         hi = max_override
+        if min_override is None and lo > hi:
+            lo = hi
     return (min(lo, hi), max(lo, hi))
 
 

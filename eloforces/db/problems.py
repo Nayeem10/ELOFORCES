@@ -44,14 +44,6 @@ class ProblemsMixin:
                     tags.add(t)
         return sorted(tags)
 
-    def get_problem(self, contest_id: int, index: str) -> dict[str, Any] | None:
-        with self.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM problems WHERE contest_id=? AND problem_index=?",
-                (contest_id, index),
-            ).fetchone()
-            return dict(row) if row else None
-
     def query_candidates(
         self,
         handle: str,

@@ -3,20 +3,28 @@
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 import io
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from .themes import is_kitty
 
 
+_PILLOW_AVAILABLE: bool | None = None
+
+
 def pillow_available() -> bool:
-    try:
-        import PIL.Image  # noqa: F401
-        return True
-    except ImportError:
-        return False
+    global _PILLOW_AVAILABLE
+    if _PILLOW_AVAILABLE is None:
+        try:
+            import PIL.Image  # noqa: F401
+            _PILLOW_AVAILABLE = True
+        except ImportError:
+            _PILLOW_AVAILABLE = False
+    return _PILLOW_AVAILABLE
 
 
 def resolve_gif_path(raw: str) -> Path | None:
@@ -34,20 +42,16 @@ class EncodedFrame:
 
 @dataclass
 class EncodedMedia:
-    path: str
-    mtime: float
     width: int
     height: int
     frames: list[EncodedFrame]
 
 
-def _encode_media(path: Path, max_px: int = 256, max_frames: int = 48, pixelated: bool = False) -> EncodedMedia:
+def _encode_media(path: Path, max_px: int = 256, max_frames: int = 48) -> EncodedMedia:
     """Decode GIF/PNG/JPG/WEBP via Pillow into full-canvas RGBA PNG base64 chunks."""
     from PIL import Image, ImageSequence
 
-    st = path.stat()
     raw_frames: list[tuple[Image.Image, int]] = []
-    resample = Image.Resampling.NEAREST if pixelated else Image.Resampling.LANCZOS
     with Image.open(path) as im:
         n_frames = getattr(im, "n_frames", 1)
         step = max(1, (n_frames + max_frames - 1) // max_frames)
@@ -56,27 +60,21 @@ def _encode_media(path: Path, max_px: int = 256, max_frames: int = 48, pixelated
         out_w = max(1, int(round(base_size[0] * scale)))
         out_h = max(1, int(round(base_size[1] * scale)))
 
-        canvas = Image.new("RGBA", base_size, (0, 0, 0, 0))
+        # Pillow already applies GIF/WEBP frame disposal when converting to RGBA.
         accum_delay = 0
         for idx, frame in enumerate(ImageSequence.Iterator(im)):
             dur = max(20, min(int(frame.info.get("duration", 100) or 100), 2000))
             rgba = frame.convert("RGBA")
-            disposal = frame.info.get("disposal", 0)
-            prev_canvas = canvas.copy() if disposal == 3 else None
-            canvas = Image.alpha_composite(canvas, rgba) if rgba.mode == "RGBA" else rgba
-            if disposal == 2:
-                next_canvas = Image.new("RGBA", base_size, (0, 0, 0, 0))
-            elif disposal == 3 and prev_canvas is not None:
-                next_canvas = prev_canvas
-            else:
-                next_canvas = canvas
+            if rgba.size != base_size:
+                full = Image.new("RGBA", base_size, (0, 0, 0, 0))
+                full.paste(rgba, (0, 0))
+                rgba = full
 
             accum_delay += dur
             if idx % step == 0 or idx == n_frames - 1:
-                resized = canvas.resize((out_w, out_h), resample) if scale < 1.0 else canvas.copy()
+                resized = rgba.resize((out_w, out_h), Image.Resampling.LANCZOS) if scale < 1.0 else rgba
                 raw_frames.append((resized, max(20, min(accum_delay, 2500))))
                 accum_delay = 0
-            canvas = next_canvas
             if len(raw_frames) >= max_frames:
                 break
 
@@ -89,7 +87,7 @@ def _encode_media(path: Path, max_px: int = 256, max_frames: int = 48, pixelated
         img.save(buf, format="PNG", optimize=False)
         encoded.append(EncodedFrame(png_b64=base64.b64encode(buf.getvalue()), delay_ms=delay))
 
-    return EncodedMedia(path=str(path), mtime=st.st_mtime, width=out_w, height=out_h, frames=encoded)
+    return EncodedMedia(width=out_w, height=out_h, frames=encoded)
 
 
 def _chunk_escape(params: str, payload: bytes) -> str:
@@ -123,79 +121,70 @@ def estimate_cols(media_w: int, media_h: int, rows: int) -> int:
 class KittyGifPlayer:
     """Manages a single Kitty graphics protocol image slot with zero-CPU looping."""
 
-    def __init__(self, image_id: int = 77) -> None:
+    def __init__(self, image_id: int = 77, max_cache_entries: int = 12) -> None:
         self.image_id = image_id
-        self._cache: dict[tuple[str, float, int], EncodedMedia] = {}
-        self._active_key: tuple[str, int, int, int, int] | None = None
+        self._max_cache_entries = max(1, max_cache_entries)
+        self._cache: OrderedDict[tuple[str, float, int], EncodedMedia] = OrderedDict()
+        self._active_key: tuple[tuple[str, float, int], int, int, int, int, bool] | None = None
         self.last_error: str = ""
+
+    def _cache_get(self, key: tuple[str, float, int]) -> EncodedMedia | None:
+        media = self._cache.get(key)
+        if media is not None:
+            self._cache.move_to_end(key)
+        return media
+
+    def _cache_put(self, key: tuple[str, float, int], media: EncodedMedia) -> None:
+        self._cache[key] = media
+        self._cache.move_to_end(key)
+        while len(self._cache) > self._max_cache_entries:
+            self._cache.popitem(last=False)
 
     @property
     def is_supported(self) -> bool:
         return is_kitty() and pillow_available() and sys.stdout.isatty()
 
-    def _load(self, path: Path, max_px: int = 256, pixelated: bool = False) -> EncodedMedia | None:
+    def _load(self, path: Path, max_px: int = 256) -> tuple[tuple[str, float, int], EncodedMedia] | tuple[None, None]:
         try:
             mtime = path.stat().st_mtime
         except OSError as exc:
             self.last_error = f"Cannot access GIF '{path}': {exc}"
-            return None
+            return None, None
         ck = (str(path), mtime, max_px)
-        if ck in self._cache:
-            return self._cache[ck]
+        cached = self._cache_get(ck)
+        if cached is not None:
+            return ck, cached
         try:
-            media = _encode_media(path, max_px=max_px, pixelated=pixelated)
+            media = _encode_media(path, max_px=max_px)
         except Exception as exc:
             self.last_error = f"Failed to decode '{path}': {exc}"
-            return None
-        self._cache[ck] = media
+            return None, None
+        self._cache_put(ck, media)
         self.last_error = ""
-        return media
+        return ck, media
 
-    def show(
+    def _display_media(
         self,
-        raw_path: str,
+        cache_key: tuple[str, float, int],
+        media: EncodedMedia,
         *,
         row: int,
         col: int,
         max_rows: int = 8,
         max_cols: int = 36,
         loop: bool = True,
-        pixelated: bool = False,
-        exact_fill: bool = False,
         center_in_cols: int = 0,
     ) -> tuple[bool, int]:
-        """Transmit and display image/GIF at (row, col). Returns (displayed, cols_used)."""
-        if not self.is_supported:
-            return False, 0
-        path = resolve_gif_path(raw_path)
-        if not path:
-            if raw_path:
-                self.last_error = f"GIF file not found: {raw_path}"
-            self.clear()
-            return False, 0
-
-        media = self._load(path, pixelated=pixelated)
-        if not media:
-            self.clear()
-            return False, 0
-
         rows = max(2, min(40, max_rows))
-        if exact_fill:
-            cols = max(4, max_cols)
-        else:
-            cols = estimate_cols(media.width, media.height, rows)
-            if cols > max_cols:
-                cols = max_cols
-                rows = max(2, int(round((media.height / max(1, media.width)) * cols * 0.5)))
+        cols = estimate_cols(media.width, media.height, rows)
+        if cols > max_cols:
+            cols = max_cols
+            rows = max(2, int(round((media.height / max(1, media.width)) * cols * 0.5)))
 
-        draw_col = col
-        if center_in_cols > cols:
-            draw_col = col + (center_in_cols - cols) // 2
-        draw_row = row
-        if not exact_fill and max_rows > rows:
-            draw_row = row + (max_rows - rows) // 2
+        draw_col = col + (center_in_cols - cols) // 2 if center_in_cols > cols else col
+        draw_row = row + (max_rows - rows) // 2 if max_rows > rows else row
 
-        state_key = (str(path), draw_row, draw_col, cols, rows)
+        state_key = (cache_key, draw_row, draw_col, cols, rows, loop)
         if self._active_key == state_key:
             return True, cols
 
@@ -220,10 +209,90 @@ class KittyGifPlayer:
             parts.append(f"\x1b_Ga=a,i={self.image_id},s=3,v={v_flag},q=2;\x1b\\")
         parts.append("\x1b8")
 
-        sys.stdout.write("".join(parts))
-        sys.stdout.flush()
+        try:
+            sys.stdout.write("".join(parts))
+            sys.stdout.flush()
+        except OSError:
+            return False, 0
         self._active_key = state_key
         return True, cols
+
+    def show_media(
+        self,
+        cache_id: str,
+        builder: Callable[[], EncodedMedia | None],
+        *,
+        row: int,
+        col: int,
+        max_rows: int = 8,
+        max_cols: int = 36,
+        loop: bool = True,
+        center_in_cols: int = 0,
+    ) -> tuple[bool, int]:
+        """Display in-memory encoded media (LRU-cached) with zero disk I/O."""
+        if not self.is_supported:
+            return False, 0
+        ck = (cache_id, 0.0, 0)
+        media = self._cache_get(ck)
+        if media is None:
+            try:
+                media = builder()
+            except Exception as exc:
+                self.last_error = f"Failed to build '{cache_id}': {exc}"
+                self.clear()
+                return False, 0
+            if media is None:
+                self.clear()
+                return False, 0
+            self._cache_put(ck, media)
+            self.last_error = ""
+        return self._display_media(
+            ck,
+            media,
+            row=row,
+            col=col,
+            max_rows=max_rows,
+            max_cols=max_cols,
+            loop=loop,
+            center_in_cols=center_in_cols,
+        )
+
+    def show(
+        self,
+        raw_path: str,
+        *,
+        row: int,
+        col: int,
+        max_rows: int = 8,
+        max_cols: int = 36,
+        loop: bool = True,
+        center_in_cols: int = 0,
+    ) -> tuple[bool, int]:
+        """Transmit and display image/GIF at (row, col). Returns (displayed, cols_used)."""
+        if not self.is_supported:
+            return False, 0
+        path = resolve_gif_path(raw_path)
+        if not path:
+            if raw_path:
+                self.last_error = f"GIF file not found: {raw_path}"
+            self.clear()
+            return False, 0
+
+        ck, media = self._load(path)
+        if ck is None or media is None:
+            self.clear()
+            return False, 0
+
+        return self._display_media(
+            ck,
+            media,
+            row=row,
+            col=col,
+            max_rows=max_rows,
+            max_cols=max_cols,
+            loop=loop,
+            center_in_cols=center_in_cols,
+        )
 
     def clear(self) -> None:
         if self._active_key is None:

@@ -32,8 +32,8 @@ class KeyHandlersMixin:
                 self.prepare_duel(**self._duel_opts)
             elif key == "b":
                 self.db.add_blacklist(self.profile["handle"], cid, idx, reason="skipped in preview")
-                self._set_msg(f"Blacklisted {cid}{idx}.", self.theme.warning)
-                self.prepare_duel(**self._duel_opts)
+                if self.prepare_duel(**self._duel_opts):
+                    self._set_msg(f"Blacklisted {cid}{idx}.", self.theme.warning)
             elif key == "o":
                 desktop.open_url(url)
                 self._set_msg("Opened in browser.", self.theme.info)
@@ -97,6 +97,8 @@ class KeyHandlersMixin:
                 self._appeal_current_duel()
             elif key == "n" and d.match_id is not None:
                 note = self._prompt_line("Takeaway note: ")
+                self._gif.clear()
+                self._force_full_clear = True
                 if note:
                     d.notes = note
                     self.db.update_match_notes(d.match_id, note)
@@ -168,6 +170,8 @@ class KeyHandlersMixin:
             it = items[self._review_cursor]
             pid = f"{it['contest_id']}{it['problem_index']}"
             note = self._prompt_line(f"Note for {pid}: ")
+            self._gif.clear()
+            self._force_full_clear = True
             if note:
                 self.db.update_upsolve_notes(self.profile["handle"], it["contest_id"], it["problem_index"], note)
                 self._set_msg(f"Saved note for {pid}.", self.theme.success)
@@ -202,6 +206,8 @@ class KeyHandlersMixin:
             m = matches[self._history_cursor]
             pid = f"{m['contest_id']}{m['problem_index']}"
             note = self._prompt_line(f"Takeaway note for {pid}: ")
+            self._gif.clear()
+            self._force_full_clear = True
             if note:
                 self.db.update_match_notes(int(m["id"]), note)
                 self._set_msg(f"Saved note for {pid}.", self.theme.success)

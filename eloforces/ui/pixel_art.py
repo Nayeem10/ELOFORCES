@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
-from pathlib import Path
 
 from .themes import Theme, fg
 from .ufo_art import (
@@ -23,9 +23,6 @@ from .ufo_art import (
 )
 
 
-RGB = tuple[int, int, int]
-Pixel = RGB | None
-
 # (frame_count, frame_delay_ms, default_loop)
 STATE_SPECS: dict[str, tuple[int, int, bool]] = {
     "idle": (16, 150, True),
@@ -40,18 +37,9 @@ STATE_SPECS: dict[str, tuple[int, int, bool]] = {
     "loss": (10, 180, True),
 }
 
-# Backwards-compatible aliases
-_STATE_ALIASES = {
-    "running": "cruise_1",
-    "panic": "cruise_3",
-    "timeout": "crash",
-    "wa": "hit",
-}
-
 
 def resolve_state(mood: str) -> str:
-    m = _STATE_ALIASES.get(mood, mood)
-    return m if m in STATE_SPECS else "idle"
+    return mood if mood in STATE_SPECS else "idle"
 
 
 def cruise_state_for_progress(progress: float) -> str:
@@ -65,41 +53,55 @@ def cruise_state_for_progress(progress: float) -> str:
     return "cruise_3"
 
 
-def _draw_speed_lines(cv: list[list[str]], frame: int, count: int, color: str = "B", length: int = 8) -> None:
-    """Draw diagonal streaking speed lines moving down-right (UFO flies up-left)."""
+def _draw_speed_lines(
+    cv: list[list[str]],
+    progress: float,
+    count: int,
+    color: str = "B",
+    length: int = 8,
+    cycles: int = 1,
+) -> None:
+    """Draw seamless diagonal streaking speed lines moving down-right (UFO flies up-left)."""
     seeds = (
-        (6, 4), (48, 3), (14, 34), (54, 18), (30, 2),
-        (58, 32), (8, 20), (38, 40), (22, 12), (44, 24),
+        (0, 2), (34, 0), (6, 26), (44, 14), (18, 0),
+        (46, 28), (2, 14), (26, 32), (12, 6), (38, 20),
     )
+    span_x, span_y = 26.0, 18.0
     for idx in range(min(count, len(seeds))):
         bx, by = seeds[idx]
-        travel = ((frame * (6 + idx % 3) + idx * 9) % 44) - 10
-        x0 = bx + travel * 0.65
-        y0 = by + travel * 0.42
+        # Integer cycle multiplier guarantees exact match at loop boundary (0.0 == 1.0).
+        phase = (progress * (cycles + (idx % 2)) + idx * 0.27) % 1.0
+        travel = phase - 0.35
+        x0 = bx + travel * span_x
+        y0 = by + travel * span_y
         draw_line(cv, x0, y0, x0 + length * 0.82, y0 + length * 0.48, color if idx % 2 == 0 else "w")
 
 
-def _draw_floating_sparkles(cv: list[list[str]], frame: int, color: str = "y") -> None:
+def _draw_floating_sparkles(cv: list[list[str]], frame: int, n_frames: int, color: str = "y") -> None:
     spots = ((10, 9), (53, 11), (12, 37), (52, 35), (26, 5))
+    n = max(1, n_frames)
     for i, (sx, sy) in enumerate(spots):
-        phase = (frame + i * 3) % 12
-        if phase in (0, 1):
+        phase = (frame + (i * n) // len(spots)) % n
+        if phase == 0:
             put(cv, sx, sy, "w")
-            if phase == 0:
-                put(cv, sx - 1, sy, color)
-                put(cv, sx + 1, sy, color)
-                put(cv, sx, sy - 1, color)
-                put(cv, sx, sy + 1, color)
+            put(cv, sx - 1, sy, color)
+            put(cv, sx + 1, sy, color)
+            put(cv, sx, sy - 1, color)
+            put(cv, sx, sy + 1, color)
+        elif phase == 1:
+            put(cv, sx, sy, "w")
         elif phase == 2:
             put(cv, sx, sy, color)
 
 
 def _render_idle(cv: list[list[str]], f: int) -> None:
-    t = 2 * math.pi * f / 16.0
+    n_frames = STATE_SPECS["idle"][0]
+    t = 2 * math.pi * f / n_frames
     bob_y = math.sin(t) * 2.8
-    sway_x = math.cos(t * 0.5) * 1.1
+    sway_x = math.cos(t) * 1.1
     tilt = -25.0 + math.sin(t) * 3.5
-    _draw_floating_sparkles(cv, f, "y")
+    flicker = 1.0 + 0.10 * math.sin(t * 4)
+    _draw_floating_sparkles(cv, f, n_frames, "y")
     draw_ufo(
         cv,
         30.5 + sway_x,
@@ -109,30 +111,33 @@ def _render_idle(cv: list[list[str]], f: int) -> None:
         flame_style="fire",
         frame=f,
         spark_on=(f % 8 not in (6, 7)),
+        flicker=flicker,
     )
 
 
 def _render_cruise(cv: list[list[str]], f: int, tier: int) -> None:
     n_frames = STATE_SPECS[f"cruise_{tier}"][0]
-    t = 2 * math.pi * f / n_frames
+    prog = f / n_frames
+    t = 2 * math.pi * prog
     # Progressive acceleration visual profile:
     # pitch steepens, flame roars hotter/longer, denser speed streaks, subtle vibration
     pitches = (-28.0, -32.0, -37.0, -42.0)
-    powers = (1.05, 1.38, 1.72, 2.15)
+    powers = (1.05, 1.35, 1.65, 1.88)
     styles = ("fire", "fire", "overdrive", "overdrive")
     line_counts = (3, 5, 7, 10)
     line_lens = (6, 9, 13, 16)
     line_cols = ("b", "B", "y", "r")
+    line_cycles = (1, 1, 2, 2)
 
-    _draw_speed_lines(cv, f * (tier + 1), line_counts[tier], color=line_cols[tier], length=line_lens[tier])
+    _draw_speed_lines(cv, prog, line_counts[tier], color=line_cols[tier], length=line_lens[tier], cycles=line_cycles[tier])
 
     # Slight forward lean + bob; overdrive adds tight turbulence jitter
     dx = (-1.5 - tier * 0.9) + math.sin(t) * (1.2 if tier < 2 else 0.7)
-    dy = (-0.8 - tier * 0.5) + math.cos(t * 2) * (1.6 if tier < 2 else 0.8)
+    dy = (-0.8 - tier * 0.8) + math.cos(t * 2) * (1.6 if tier < 2 else 0.8)
     if tier >= 2:
         dx += 0.9 if f % 2 == 0 else -0.9
     if tier == 3:
-        dy += 0.8 if (f // 1) % 2 == 0 else -0.8
+        dy += 0.8 if f % 2 == 0 else -0.8
 
     cx, cy = 30.5 + dx, 22.0 + dy
 
@@ -146,11 +151,12 @@ def _render_cruise(cv: list[list[str]], f: int, tier: int) -> None:
                     a_r = math.radians(deg)
                     put(cv, cx - 2.0 + math.cos(a_r) * rad, cy - 2.5 + math.sin(a_r) * rad * 0.56, arc_col)
 
-    # Trailing plasma ember droplets
-    for k in range(tier + 2):
-        et = ((f * (2 + tier) + k * 5) % 14) / 14.0
-        ex = cx + 11.0 + et * (16.0 + tier * 5.0)
-        ey = cy + 9.0 + et * (12.0 + tier * 3.0) + math.sin(k * 2.1 + f) * 2.2
+    # Trailing plasma ember droplets (integer cycles -> seamless loop)
+    ember_n = tier + 2
+    for k in range(ember_n):
+        et = (prog * (1 + (tier >= 2)) + k / ember_n) % 1.0
+        ex = cx + 11.0 + et * (16.0 + tier * 4.5)
+        ey = cy + 9.0 + et * (10.5 + tier * 2.5) + math.sin(k * 2.1 + t * 2) * 2.0
         put(cv, ex, ey, "w" if et < 0.25 else ("y" if et < 0.55 else ("a" if tier < 3 else "v")))
 
     draw_ufo(
@@ -162,6 +168,7 @@ def _render_cruise(cv: list[list[str]], f: int, tier: int) -> None:
         flame_style=styles[tier],
         frame=f,
         spark_on=True,
+        flicker=1.0 + 0.10 * math.sin(t * (2 if tier < 2 else 3)),
     )
 
 
@@ -235,8 +242,9 @@ def _render_hit(cv: list[list[str]], f: int) -> None:
 def _render_crash(cv: list[list[str]], f: int) -> None:
     """16-frame timeout crash: sputter -> nose-dive -> crater impact -> smoking wreck."""
     if f < 3:
-        # Engine sputters out
+        # Engine sputters out as crater comes into view below
         cx, cy = 29.0 + f * 0.6, 16.0 + f * 1.5
+        draw_crater_ground(cv, y_base=46 - f)
         draw_smoke_puff(cv, cx + 8, cy + 5, 2.0 + f * 0.8, light=(f == 0))
         draw_ufo(
             cv,
@@ -255,18 +263,18 @@ def _render_crash(cv: list[list[str]], f: int) -> None:
         # Steep nose-down plummet with thick smoke trail + embers
         p = (f - 3) / 4.0  # 0.0 .. 1.0
         cx = 29.0 + p * 7.0
-        cy = 18.0 + p * 20.0
+        cy = 18.0 + p * 16.5
         draw_crater_ground(cv, y_base=42)
         for s in range(4):
             sp = max(0.0, p - s * 0.14)
             sx = 29.0 + sp * 7.0 + (2 if s % 2 else -2)
-            sy = 14.0 + sp * 18.0 - s * 4.5
+            sy = 14.0 + sp * 16.0 - s * 4.5
             draw_smoke_puff(cv, sx, sy, 2.4 + s * 0.6, light=(s == 0))
         draw_ufo(
             cv,
             cx,
             cy,
-            angle_deg=-52.0 - p * 16.0,
+            angle_deg=-52.0 - p * 14.0,
             flame_power=0.55 if f % 2 == 0 else 0.0,
             flame_style="fire",
             frame=f,
@@ -353,50 +361,54 @@ def _render_wreck(cv: list[list[str]], f: int, *, show_ground: bool = True) -> N
         cracked=True,
         scale=0.92,
     )
-    if f % 3 == 0:
+    if f % 4 == 0:
         put(cv, 28, 32, "y")
         put(cv, 29, 31, "a")
-    elif f % 3 == 1:
+    elif f % 4 == 2:
         put(cv, 30, 31, "a")
         put(cv, 38, 33, "y")
 
 
 def _render_ac(cv: list[list[str]], f: int) -> None:
     """14-frame triumphant emerald warp celebration."""
-    t = 2 * math.pi * f / 14.0
+    n_frames = STATE_SPECS["ac"][0]
+    prog = f / n_frames
+    t = 2 * math.pi * prog
     bob_y = -4.0 + math.sin(t * 2) * 3.0
-    # Expanding emerald victory ring
-    ring_r = 8.0 + ((f * 2.6) % 22.0)
-    if ring_r < 26.0:
-        for deg in range(0, 360, 15):
-            ang = math.radians(deg)
-            put(cv, 32.0 + math.cos(ang) * ring_r, 22.0 + bob_y + math.sin(ang) * ring_r * 0.65, "g" if deg % 30 == 0 else "y")
+    # Continuous expanding emerald victory ring (seamless loop)
+    ring_r = 8.0 + prog * 18.0
+    for deg in range(0, 360, 15):
+        ang = math.radians(deg)
+        put(cv, 32.0 + math.cos(ang) * ring_r, 22.0 + bob_y + math.sin(ang) * ring_r * 0.65, "g" if deg % 30 == 0 else "y")
     # Twinkling confetti stars
-    _draw_floating_sparkles(cv, f, "g")
+    _draw_floating_sparkles(cv, f, n_frames, "g")
     for k, (sx, sy, col) in enumerate(((10, 18, "g"), (54, 15, "y"), (18, 6, "B"), (48, 36, "g"), (16, 38, "y"))):
-        if (f + k) % 3 != 2:
-            draw_star(cv, sx, sy + (f % 3), 2.2, ch=col, core="w", rays=4)
+        if (f + k) % 2 == 0:
+            draw_star(cv, sx, sy + math.sin(t + k) * 1.2, 2.2, ch=col, core="w", rays=4)
     draw_ufo(
         cv,
         32.0,
         21.0 + bob_y,
         angle_deg=-10.0 + math.sin(t) * 6.0,
-        flame_power=1.55,
+        flame_power=1.50,
         flame_style="ac",
         frame=f,
         spark_on=True,
+        flicker=1.0 + 0.10 * math.sin(t * 3),
     )
 
 
 def _render_loss(cv: list[list[str]], f: int) -> None:
     """10-frame sad sputtering retreat with cool blue drizzle (gave up)."""
-    t = 2 * math.pi * f / 10.0
-    # Gentle falling blue raindrops
+    n_frames = STATE_SPECS["loss"][0]
+    prog = f / n_frames
+    t = 2 * math.pi * prog
+    # Seamless falling blue raindrops
     for i in range(6):
         rx = 10 + i * 9
-        ry = (f * 5 + i * 11) % (ART_H - 4)
+        ry = ((prog + i * 0.19) % 1.0) * (ART_H - 4)
         draw_line(cv, rx, ry, rx, ry + 2, "b")
-    draw_smoke_puff(cv, 39.0 + math.sin(t) * 2, 16.0 - (f % 4) * 2.5, 2.2, light=False)
+    draw_smoke_puff(cv, 39.0 + math.sin(t) * 2, 16.0 - prog * 9.0, 2.2, light=False)
     draw_ufo(
         cv,
         31.0,
@@ -406,46 +418,131 @@ def _render_loss(cv: list[list[str]], f: int) -> None:
         flame_style="dim",
         frame=f,
         spark_on=False,
-        beacon=(f % 4 == 0),
+        beacon=(f % 5 == 0),
+        flicker=1.0 + 0.08 * math.sin(t * 2),
     )
 
 
-def build_frame_grid(frame_idx: int, mood: str = "idle") -> list[list[Pixel]]:
-    """Return a 64x48 RGB grid where None represents a transparent pixel."""
-    state = resolve_state(mood)
-    n_frames = STATE_SPECS[state][0]
-    f = frame_idx % n_frames
+@lru_cache(maxsize=128)
+def _render_char_rows(state: str, frame_i: int) -> tuple[str, ...]:
+    """Cached raw 64x48 palette-char rows for a single (state, frame) pair."""
     cv = new_canvas()
-
     if state == "idle":
-        _render_idle(cv, f)
+        _render_idle(cv, frame_i)
     elif state.startswith("cruise_"):
-        _render_cruise(cv, f, int(state.split("_")[1]))
+        _render_cruise(cv, frame_i, int(state.split("_")[1]))
     elif state == "hit":
-        _render_hit(cv, f)
+        _render_hit(cv, frame_i)
     elif state == "crash":
-        _render_crash(cv, f)
+        _render_crash(cv, frame_i)
     elif state == "wreck":
-        _render_wreck(cv, f)
+        _render_wreck(cv, frame_i)
     elif state == "ac":
-        _render_ac(cv, f)
+        _render_ac(cv, frame_i)
     else:
-        _render_loss(cv, f)
+        _render_loss(cv, frame_i)
+    return tuple("".join(row) for row in cv)
 
-    return [[None if ch == "." else PALETTE[ch] for ch in row] for row in cv]
 
-
-def _fit_grid(grid: list[list[Pixel]], target_w: int, target_h: int) -> list[list[Pixel]]:
-    """Scale preserving 4:3 aspect ratio, centered on transparent canvas."""
+def _fit_rows(rows: tuple[str, ...], target_w: int, target_h: int) -> list[list[str]]:
+    """Scale palette-char rows preserving 4:3 aspect ratio, centered on '.' canvas."""
     scale = min(target_w / ART_W, target_h / ART_H)
     w, h = max(1, int(round(ART_W * scale))), max(1, int(round(ART_H * scale)))
     left, top = (target_w - w) // 2, (target_h - h) // 2
-    out: list[list[Pixel]] = [[None] * target_w for _ in range(target_h)]
+    x_map = [min(ART_W - 1, x * ART_W // w) for x in range(w)]
+    out: list[list[str]] = [["."] * target_w for _ in range(target_h)]
     for y in range(h):
-        sy = min(ART_H - 1, y * ART_H // h)
-        for x in range(w):
-            out[top + y][left + x] = grid[sy][min(ART_W - 1, x * ART_W // w)]
+        src_row = rows[min(ART_H - 1, y * ART_H // h)]
+        dst_row = out[top + y]
+        for x, sx in enumerate(x_map):
+            dst_row[left + x] = src_row[sx]
     return out
+
+
+@lru_cache(maxsize=64)
+def _render_halfblock_cached(
+    state: str,
+    frame_i: int,
+    width: int,
+    height: int,
+    theme_name: str,
+    theme_accent: str,
+    theme_is_ansi: bool,
+    color_enabled: bool,
+) -> tuple[str, ...]:
+    src = _render_char_rows(state, frame_i)
+    if not color_enabled:
+        chars = ".:-=+*#%@"
+        grid = _fit_rows(src, width, height * 2)[::2]
+        lines = []
+        for row in grid:
+            s = "".join(
+                " " if ch == "." else chars[min(len(chars) - 1, sum(PALETTE[ch]) * len(chars) // 766)]
+                for ch in row
+            )
+            lines.append(fg(s, theme_accent, enabled=bool(theme_name), is_ansi=theme_is_ansi))
+        return tuple(lines)
+
+    grid = _fit_rows(src, width, height * 2)
+    lines_c: list[str] = []
+    for y in range(0, height * 2, 2):
+        top_row = grid[y]
+        bot_row = grid[y + 1]
+        parts: list[str] = []
+        # Track active SGR state to emit escape sequences only when colors change.
+        cur_fg = ""
+        cur_bg = ""
+        for top_c, bot_c in zip(top_row, bot_row):
+            if top_c == "." and bot_c == ".":
+                if cur_fg or cur_bg:
+                    parts.append("\x1b[0m")
+                    cur_fg = cur_bg = ""
+                parts.append(" ")
+            elif bot_c == ".":
+                if cur_fg != top_c or cur_bg:
+                    if cur_bg:
+                        parts.append("\x1b[0m")
+                        cur_bg = ""
+                    r, g, b = PALETTE[top_c]
+                    parts.append(f"\x1b[38;2;{r};{g};{b}m")
+                    cur_fg = top_c
+                parts.append("▀")
+            elif top_c == ".":
+                if cur_fg != bot_c or cur_bg:
+                    if cur_bg:
+                        parts.append("\x1b[0m")
+                        cur_bg = ""
+                    r, g, b = PALETTE[bot_c]
+                    parts.append(f"\x1b[38;2;{r};{g};{b}m")
+                    cur_fg = bot_c
+                parts.append("▄")
+            else:
+                if cur_fg != top_c or cur_bg != bot_c:
+                    codes: list[str] = []
+                    if cur_fg != top_c:
+                        r, g, b = PALETTE[top_c]
+                        codes.append(f"38;2;{r};{g};{b}")
+                    if cur_bg != bot_c:
+                        r, g, b = PALETTE[bot_c]
+                        codes.append(f"48;2;{r};{g};{b}")
+                    parts.append(f"\x1b[{';'.join(codes)}m")
+                    cur_fg, cur_bg = top_c, bot_c
+                parts.append("▀")
+        if cur_fg or cur_bg:
+            parts.append("\x1b[0m")
+        lines_c.append("".join(parts))
+    return tuple(lines_c)
+
+
+def frame_index_for_mood(mood: str, tick: int, *, elapsed_sec: float | None = None) -> int:
+    """Resolve the active frame index using elapsed seconds (preferred) or tick count."""
+    state = resolve_state(mood)
+    n_frames, delay_ms, loop = STATE_SPECS[state]
+    if elapsed_sec is not None:
+        raw_i = max(0, int((elapsed_sec * 1000.0) // max(1, delay_ms)))
+        return raw_i % n_frames if loop else min(n_frames - 1, raw_i)
+    speed_div = 1 if delay_ms <= 85 else 2
+    return (tick // speed_div) % n_frames if loop else min(n_frames - 1, tick)
 
 
 def render_halfblock_art(
@@ -454,6 +551,7 @@ def render_halfblock_art(
     tick: int,
     *,
     mood: str = "idle",
+    elapsed_sec: float | None = None,
     theme: Theme | None = None,
     color_enabled: bool = True,
 ) -> list[str]:
@@ -461,46 +559,30 @@ def render_halfblock_art(
     if width <= 0 or height <= 0:
         return []
     state = resolve_state(mood)
-    n_frames, delay_ms, loop = STATE_SPECS[state]
-    # Advance faster for accelerating cruise tiers
-    speed_div = 1 if delay_ms <= 85 else 2
-    frame_i = (tick // speed_div) % n_frames if loop else min(n_frames - 1, tick)
-
+    frame_i = frame_index_for_mood(state, tick, elapsed_sec=elapsed_sec)
     if theme and theme.is_ansi:
         color_enabled = False
-    if not color_enabled:
-        chars = ".:-=+*#%@"
-        grid = _fit_grid(build_frame_grid(frame_i, state), width, height * 2)[::2]
-        lines = []
-        for row in grid:
-            s = "".join(
-                " " if px is None else chars[min(len(chars) - 1, sum(px) * len(chars) // 766)]
-                for px in row
-            )
-            lines.append(fg(s, theme.accent if theme else "", enabled=bool(theme), is_ansi=bool(theme and theme.is_ansi)))
-        return lines
-
-    grid = _fit_grid(build_frame_grid(frame_i, state), width, height * 2)
-    lines: list[str] = []
-    for y in range(0, height * 2, 2):
-        parts: list[str] = []
-        for top, bot in zip(grid[y], grid[y + 1]):
-            if top is None and bot is None:
-                parts.append(" ")
-            elif bot is None:
-                parts.append(f"\x1b[38;2;{top[0]};{top[1]};{top[2]}m▀\x1b[0m")
-            elif top is None:
-                parts.append(f"\x1b[38;2;{bot[0]};{bot[1]};{bot[2]}m▄\x1b[0m")
-            else:
-                parts.append(
-                    f"\x1b[38;2;{top[0]};{top[1]};{top[2]};48;2;{bot[0]};{bot[1]};{bot[2]}m▀\x1b[0m"
-                )
-        lines.append("".join(parts))
-    return lines
+    return list(
+        _render_halfblock_cached(
+            state,
+            frame_i,
+            width,
+            height,
+            theme.name if theme else "",
+            theme.accent if theme else "",
+            bool(theme and theme.is_ansi),
+            color_enabled,
+        )
+    )
 
 
-def ensure_builtin_gif(cache_dir: Path, mood: str = "idle", scale: int = 4) -> Path | None:
-    """Create (or reuse) a transparent-background animated UFO pixel-art GIF for Kitty."""
+def build_encoded_media(mood: str = "idle", scale: int = 4):
+    """Build Kitty EncodedMedia directly in memory without disk GIF round-trips."""
+    import base64
+    import io
+
+    from .kitty_gif import EncodedFrame, EncodedMedia
+
     try:
         from PIL import Image
     except ImportError:
@@ -508,44 +590,16 @@ def ensure_builtin_gif(cache_dir: Path, mood: str = "idle", scale: int = 4) -> P
 
     state = resolve_state(mood)
     n_frames, delay_ms, _ = STATE_SPECS[state]
-    out_dir = cache_dir / "art"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    gif_path = out_dir / f"ufo_{state}_v2.gif"
-    if gif_path.is_file() and gif_path.stat().st_size > 0:
-        return gif_path
-
-    # Clean up older cached sprites once
-    for old in list(out_dir.glob("coder_cat_*.gif")) + list(out_dir.glob(f"ufo_{state}_v1.gif")):
-        try:
-            old.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-    color_order = sorted(set(PALETTE.values()))
-    color_to_idx = {rgb: i + 1 for i, rgb in enumerate(color_order)}
-    flat_palette: list[int] = [0, 0, 0]
-    for rgb in color_order:
-        flat_palette.extend(rgb)
-    flat_palette.extend([0] * (768 - len(flat_palette)))
-
-    frames = []
+    out_w, out_h = ART_W * scale, ART_H * scale
+    rgba_lut = {".": (0, 0, 0, 0), **{k: (r, g, b, 255) for k, (r, g, b) in PALETTE.items()}}
+    frames: list[EncodedFrame] = []
     for i in range(n_frames):
-        grid = build_frame_grid(i, state)
-        img = Image.new("P", (ART_W, ART_H))
-        img.putpalette(flat_palette)
-        img.putdata([0 if px is None else color_to_idx[px] for row in grid for px in row])
-        resized = img.resize((ART_W * scale, ART_H * scale), Image.Resampling.NEAREST)
-        resized.info["transparency"] = 0
-        frames.append(resized)
-
-    frames[0].save(
-        gif_path,
-        save_all=True,
-        append_images=frames[1:],
-        duration=delay_ms,
-        loop=0,
-        transparency=0,
-        disposal=2,
-        optimize=False,
-    )
-    return gif_path
+        rows = _render_char_rows(state, i)
+        img = Image.new("RGBA", (ART_W, ART_H))
+        img.putdata([rgba_lut[ch] for row in rows for ch in row])
+        if scale != 1:
+            img = img.resize((out_w, out_h), Image.Resampling.NEAREST)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", optimize=False)
+        frames.append(EncodedFrame(png_b64=base64.b64encode(buf.getvalue()), delay_ms=delay_ms))
+    return EncodedMedia(width=out_w, height=out_h, frames=frames)

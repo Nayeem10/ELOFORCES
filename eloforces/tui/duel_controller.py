@@ -97,9 +97,16 @@ class DuelControllerMixin:
 
     def _start_polling(self) -> None:
         self._stop_polling()
-        self._stop_poll.clear()
-        self._poll_wake.clear()
-        self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True)
+        stop_ev = threading.Event()
+        wake_ev = threading.Event()
+        self._stop_poll = stop_ev
+        self._poll_wake = wake_ev
+        target = self.duel
+        self._poll_thread = threading.Thread(
+            target=self._poll_loop,
+            args=(stop_ev, wake_ev, target),
+            daemon=True,
+        )
         self._poll_thread.start()
 
     def _stop_polling(self) -> None:
@@ -109,11 +116,16 @@ class DuelControllerMixin:
             self._poll_thread.join(timeout=0.5)
         self._poll_thread = None
 
-    def _poll_loop(self) -> None:
-        while not self._stop_poll.is_set():
+    def _poll_loop(
+        self,
+        stop: threading.Event,
+        wake: threading.Event,
+        target_duel: DuelState | None,
+    ) -> None:
+        while not stop.is_set():
             with self._lock:
                 d = self.duel
-                if not d or d.phase not in ("running", "judging"):
+                if not d or (target_duel is not None and d is not target_duel) or d.phase not in ("running", "judging"):
                     return
                 phase = d.phase
                 cid = int(d.problem["contest_id"])
@@ -124,6 +136,9 @@ class DuelControllerMixin:
                 d.is_polling = True
                 was_manual = d.manual_check_pending
                 d.manual_check_pending = False
+                # Clear wake before the HTTP request so a manual check arriving mid-flight isn't lost.
+                wake.clear()
+                self._dirty = True
 
             interval = 5 if phase == "judging" else max(5, int(self.cfg.duel.poll_interval_sec))
             try:
@@ -139,13 +154,13 @@ class DuelControllerMixin:
             ac_ts = 0
             now = time.time()
             with self._lock:
-                if self.duel is not d or d.phase not in ("running", "judging"):
+                if stop.is_set() or self.duel is not d or d.phase not in ("running", "judging"):
                     return
                 d.is_polling = False
                 d.last_poll_at = now
                 d.next_poll_at = now + interval
-                d.poll_count += 1
                 d.last_poll_err = err
+                self._dirty = True
                 if was_manual:
                     d.poll_flash_until = now + 2.5
                     if err:
@@ -193,8 +208,7 @@ class DuelControllerMixin:
                 self._finish_duel("timeout")
                 return
 
-            self._poll_wake.wait(interval)
-            self._poll_wake.clear()
+            wake.wait(interval)
 
     def _finish_duel(self, outcome: str, end_ts: int | None = None) -> None:
         with self._lock:
@@ -436,7 +450,7 @@ class DuelControllerMixin:
             self._set_msg(f"Hint 1: Problem rating is {d.problem['rating']}", self.theme.warning)
         elif d.hints_used == 2:
             tags = [t for t in (d.problem.get("tags") or "").split(",") if t]
-            d.revealed_tag = tags[0] if tags else "no tags"
-            self._set_msg(f"Hint 2: Tag → {d.revealed_tag}", self.theme.warning)
+            tag = tags[0] if tags else "no tags"
+            self._set_msg(f"Hint 2: Tag → {tag}", self.theme.warning)
         else:
             self._set_msg("Hint 3: All tags revealed", self.theme.warning)

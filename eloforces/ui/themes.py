@@ -26,7 +26,6 @@ class Theme:
     text: str
     muted: str
     border: str
-    surface: str = ""
     is_ansi: bool = False
 
 
@@ -42,7 +41,6 @@ THEMES: dict[str, Theme] = {
         text="#cdd6f4",
         muted="#6c7086",
         border="#585b70",
-        surface="#313244",
     ),
     "tokyo-night": Theme(
         name="tokyo-night",
@@ -55,7 +53,6 @@ THEMES: dict[str, Theme] = {
         text="#c0caf5",
         muted="#565f89",
         border="#414868",
-        surface="#24283b",
     ),
     "gruvbox-dark": Theme(
         name="gruvbox-dark",
@@ -68,7 +65,6 @@ THEMES: dict[str, Theme] = {
         text="#ebdbb2",
         muted="#928374",
         border="#665c54",
-        surface="#3c3836",
     ),
     "nord": Theme(
         name="nord",
@@ -81,7 +77,6 @@ THEMES: dict[str, Theme] = {
         text="#eceff4",
         muted="#616e88",
         border="#4c566a",
-        surface="#3b4252",
     ),
     "rose-pine": Theme(
         name="rose-pine",
@@ -94,7 +89,6 @@ THEMES: dict[str, Theme] = {
         text="#e0def4",
         muted="#6e6a86",
         border="#524f67",
-        surface="#26233a",
     ),
     "ansi": Theme(
         name="ansi",
@@ -107,7 +101,6 @@ THEMES: dict[str, Theme] = {
         text="37",
         muted="90",
         border="90",
-        surface="",
         is_ansi=True,
     ),
 }

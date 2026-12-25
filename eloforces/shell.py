@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import difflib
 import shlex
+import time
 from typing import Callable
 
 from .config import (
     CONFIG_KEY_DOCS,
-    VALID_ANIM_STYLES,
-    VALID_BORDERS,
-    VALID_ICONS,
     VALID_MODES,
     VALID_SEED_POLICIES,
     VALID_THEMES,
+    config_value_choices,
     history_path,
     load_config,
 )
@@ -56,6 +55,17 @@ def run_interactive_shell(dispatch: Callable[[list[str]], None]) -> None:
     hist.parent.mkdir(parents=True, exist_ok=True)
 
     class EloCompleter(Completer):
+        def __init__(self) -> None:
+            self._tags_cache: list[str] = []
+            self._tags_cached_at: float = 0.0
+
+        def _get_tags(self) -> list[str]:
+            now = time.monotonic()
+            if not self._tags_cache or (now - self._tags_cached_at) > 5.0:
+                self._tags_cache = db.list_tags()
+                self._tags_cached_at = now
+            return self._tags_cache
+
         def get_completions(self, document, complete_event):
             text = document.text_before_cursor
             try:
@@ -96,7 +106,7 @@ def run_interactive_shell(dispatch: Callable[[list[str]], None]) -> None:
                 yield from emit(list(VALID_MODES))
                 return
             if cmd == "duel" and prev == "--tags":
-                yield from emit(db.list_tags())
+                yield from emit(self._get_tags())
                 return
             if cmd == "bind" and prev == "--seed":
                 yield from emit(list(VALID_SEED_POLICIES))
@@ -114,21 +124,9 @@ def run_interactive_shell(dispatch: Callable[[list[str]], None]) -> None:
                 yield from emit(list(CONFIG_KEY_DOCS), {k: v[1] for k, v in CONFIG_KEY_DOCS.items()})
                 return
             if cmd == "config" and len(tokens) == 3 and tokens[1] == "set":
-                k = tokens[2]
-                if k == "ui.theme":
-                    yield from emit(list(VALID_THEMES))
-                elif k == "ui.border":
-                    yield from emit(list(VALID_BORDERS))
-                elif k == "ui.icons":
-                    yield from emit(list(VALID_ICONS))
-                elif k == "ui.animation_style":
-                    yield from emit(list(VALID_ANIM_STYLES))
-                elif k == "duel.default_mode":
-                    yield from emit(list(VALID_MODES))
-                elif k == "duel.seed_policy":
-                    yield from emit(list(VALID_SEED_POLICIES))
-                elif k in CONFIG_KEY_DOCS and CONFIG_KEY_DOCS[k][0] == "bool":
-                    yield from emit(["true", "false"])
+                choices = config_value_choices(tokens[2])
+                if choices:
+                    yield from emit(choices)
                 return
             if cmd in SUB_FLAGS:
                 yield from emit(SUB_FLAGS[cmd])

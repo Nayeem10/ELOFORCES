@@ -21,12 +21,16 @@ class ProfilesMixin:
                 "SELECT * FROM profiles WHERE LOWER(handle)=LOWER(?)", (handle,)
             ).fetchone()
             if existing:
+                old_handle = existing["handle"]
                 conn.execute(
                     """UPDATE profiles
                        SET handle=?, cf_rating=?, cf_max_rating=?, cf_rank=?
                        WHERE handle=?""",
-                    (handle, cf_rating, cf_max_rating, cf_rank, existing["handle"]),
+                    (handle, cf_rating, cf_max_rating, cf_rank, old_handle),
                 )
+                if old_handle != handle:
+                    for tbl in ("solved_cache", "matches", "upsolve_queue", "blacklist"):
+                        conn.execute(f"UPDATE {tbl} SET handle=? WHERE handle=?", (handle, old_handle))
             else:
                 conn.execute(
                     """INSERT INTO profiles

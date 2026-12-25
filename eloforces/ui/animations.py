@@ -60,10 +60,7 @@ PULSE_FRAMES: tuple[tuple[str, str, str], ...] = (
     ("  ╭─╮   ", "  │·│   ", "  ╰─╯   "),
 )
 
-ASCII_IDLE: tuple[tuple[str, str, str], ...] = (
-    ("  . .   ", " [o o]  ", "  ===   "),
-    ("  . .   ", " [- -]  ", "  ===   "),
-)
+ASCII_IDLE: tuple[str, str, str] = ("  . .   ", " [o o]  ", "  ===   ")
 
 AC_BURST: tuple[str, ...] = (
     "✦ · ✧ ★ · ✦ ✧ · ★ ✦",
@@ -96,7 +93,7 @@ def sprite_frames(style: str, mood: str, icons_style: str = "unicode"):
             return (" * * *  ", " [^ ^]  ", "  \\o/   ")
         if mood in ("wa", "loss"):
             return ("   !    ", " [x x]  ", "  ===   ")
-        return ASCII_IDLE[0]
+        return ASCII_IDLE
     if style == "flame":
         return FLAME_HOT if mood in ("panic", "ac") else FLAME_IDLE
     if style == "pulse":
@@ -116,8 +113,6 @@ def get_sprite_lines(style: str, mood: str, tick: int, icons_style: str = "unico
     if style == "none":
         return ("", "", "")
     seq = sprite_frames(style, mood, icons_style)
-    if not seq:
-        return ("", "", "")
     if isinstance(seq[0], str):
         return seq  # type: ignore[return-value]
     return seq[tick % len(seq)]  # type: ignore[return-value]

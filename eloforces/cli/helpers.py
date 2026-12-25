@@ -10,17 +10,7 @@ from typing import Any
 import click
 from click.shell_completion import CompletionItem
 
-from ..config import (
-    CONFIG_KEY_DOCS,
-    VALID_ANIM_STYLES,
-    VALID_BORDERS,
-    VALID_ICONS,
-    VALID_MODES,
-    VALID_SEED_POLICIES,
-    VALID_THEMES,
-    AppConfig,
-    load_config,
-)
+from ..config import CONFIG_KEY_DOCS, AppConfig, config_value_choices, load_config
 from ..db import Database
 from ..ui.themes import fg, get_icons, resolve_theme, supports_color
 
@@ -121,22 +111,7 @@ def complete_config_keys(ctx, param, incomplete):
 
 
 def complete_config_values(ctx, param, incomplete):
-    key = ctx.params.get("key", "")
-    choices: list[str] = []
-    if key == "ui.theme":
-        choices = list(VALID_THEMES)
-    elif key == "ui.border":
-        choices = list(VALID_BORDERS)
-    elif key == "ui.icons":
-        choices = list(VALID_ICONS)
-    elif key == "ui.animation_style":
-        choices = list(VALID_ANIM_STYLES)
-    elif key == "duel.default_mode":
-        choices = list(VALID_MODES)
-    elif key == "duel.seed_policy":
-        choices = list(VALID_SEED_POLICIES)
-    elif key in CONFIG_KEY_DOCS and CONFIG_KEY_DOCS[key][0] == "bool":
-        choices = ["true", "false"]
+    choices = config_value_choices(ctx.params.get("key", ""))
     return [CompletionItem(c) for c in choices if c.startswith(incomplete)]
 
 
@@ -181,11 +156,10 @@ class SmartMixin:
             cmd_path = exc.ctx.command_path if exc.ctx else "eloforces"
             hint(f"Run `{cmd_path} --help` to see usage and examples.")
 
-
-class SmartCommand(SmartMixin, click.Command):
     def main(self, *args: Any, **kwargs: Any) -> Any:
         try:
-            return super().main(*args, standalone_mode=False, **kwargs)
+            kwargs["standalone_mode"] = False
+            return super().main(*args, **kwargs)
         except click.ClickException as exc:
             self._friendly_error(exc)
             sys.exit(exc.exit_code)
@@ -194,6 +168,10 @@ class SmartCommand(SmartMixin, click.Command):
         except click.Abort:
             say("Cancelled.", "muted", err=True)
             sys.exit(130)
+
+
+class SmartCommand(SmartMixin, click.Command):
+    pass
 
 
 class SmartGroup(SmartMixin, click.Group):
@@ -215,15 +193,3 @@ class SmartGroup(SmartMixin, click.Group):
                     f"Unknown command '{bad}'. Available: {', '.join(cmds)}", ctx=ctx
                 ) from exc
             raise
-
-    def main(self, *args: Any, **kwargs: Any) -> Any:
-        try:
-            return super().main(*args, standalone_mode=False, **kwargs)
-        except click.ClickException as exc:
-            self._friendly_error(exc)
-            sys.exit(exc.exit_code)
-        except click.exceptions.Exit as exc:
-            sys.exit(exc.exit_code)
-        except click.Abort:
-            say("Cancelled.", "muted", err=True)
-            sys.exit(130)

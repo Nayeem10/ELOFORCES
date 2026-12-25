@@ -317,8 +317,9 @@ eloforces config reset                     # restore defaults (keeps bound handl
 | `ui.show_sparkline` | `true` | Show rating sparkline on Home tab |
 | `ui.animations` | `true` | Built-in lightweight terminal animations (spinner, hourglass, radar, sprite, verdict bursts) |
 | `ui.animation_style` | `"cat"` | Companion sprite: `cat`, `flame`, `pulse`, `none` |
-| `ui.side_art` | `true` | Show matching-height pixel-art panel on the right in wide/fullscreen windows |
-| `ui.side_art_min_width` | `100` | Minimum terminal width (columns) before the right pixel-art panel appears |
+| `ui.side_art` | `true` | Show borderless fixed-height pixel art on the right in wide/fullscreen windows |
+| `ui.side_art_min_width` | `100` | Minimum terminal width (columns) before the right pixel art appears |
+| `ui.side_art_height` | `12` | Fixed height (rows) for the borderless right-side pixel art (`4`–`30`) |
 | `ui.side_gif` | `""` | Custom GIF/image for the fullscreen right-side panel (blank = built-in animated UFO pixel art) |
 | `ui.duel_gif` | `""` | Kitty GIF/image looped during active duel |
 | `ui.ac_gif` | `""` | Kitty GIF/image shown on `AC` result |

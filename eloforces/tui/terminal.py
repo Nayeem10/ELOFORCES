@@ -36,14 +36,20 @@ def read_key(timeout: float = 0.2) -> str | None:
         return None
     if not rlist:
         return None
-    ch = os.read(fd, 1)
+    try:
+        ch = os.read(fd, 1)
+    except (InterruptedError, OSError):
+        return None
     if not ch:
         return None
     if ch == b"\x1b":
-        r2, _, _ = select.select([fd], [], [], 0.03)
-        if not r2:
+        try:
+            r2, _, _ = select.select([fd], [], [], 0.03)
+            if not r2:
+                return "ESC"
+            seq = os.read(fd, 16)
+        except (InterruptedError, OSError):
             return "ESC"
-        seq = os.read(fd, 16)
         if seq.startswith(b"[A"):
             return "UP"
         if seq.startswith(b"[B"):
@@ -115,6 +121,8 @@ class AltScreen:
 
     def prompt_line(self, styled_prompt: str) -> str:
         """Temporarily switch to cooked mode for entering a short note."""
+        if self._old_termios is None:
+            return ""
         fd = sys.stdin.fileno()
         saved = termios.tcgetattr(fd)
         termios.tcsetattr(fd, termios.TCSADRAIN, self._old_termios)

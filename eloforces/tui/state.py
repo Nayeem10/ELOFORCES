@@ -27,7 +27,6 @@ class DuelState:
     last_poll_at: float = 0.0
     next_poll_at: float = 0.0
     last_poll_err: str = ""
-    poll_count: int = 0
     is_polling: bool = False
     manual_check_pending: bool = False
     poll_flash_until: float = 0.0
@@ -36,7 +35,6 @@ class DuelState:
     warned_10m: bool = False
     warned_5m: bool = False
     confirm_give_up: bool = False
-    revealed_tag: str = ""
     notes: str = ""
     wa_flash_until: float = 0.0
     wa_flash_label: str = ""

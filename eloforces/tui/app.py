@@ -7,11 +7,11 @@ import time
 from typing import Any
 
 from .. import cf_api, desktop
-from ..config import AppConfig, VALID_ANIM_STYLES, VALID_THEMES, save_config, xdg_data_dir
+from ..config import AppConfig, VALID_ANIM_STYLES, VALID_THEMES, save_config
 from ..db import Database
 from ..ui import pixel_art
 from ..ui.kitty_gif import KittyGifPlayer
-from ..ui.themes import Theme, fg, get_icons, render_box, resolve_theme
+from ..ui.themes import Theme, fg, get_icons, render_box, resolve_theme, truncate_visible
 from .duel_controller import DuelControllerMixin
 from .keys import KeyHandlersMixin
 from .state import DuelState
@@ -55,6 +55,14 @@ class EloForcesTUI(
         self._gif_enabled = True
         self._last_tab_rendered = ""
         self._last_term_size = (0, 0)
+        self._dirty = True
+        self._force_full_clear = False
+        self._last_rendered_out = ""
+        self._last_mood = "idle"
+        self._mood_started_at = time.monotonic()
+        self._last_halfblock_frame: tuple[str, int] | None = None
+        self._left_cache_key: tuple[Any, ...] | None = None
+        self._left_cache: tuple[list[str], bool] | None = None
 
     def _c(self, text: str, color: str, **kw: Any) -> str:
         return fg(text, color, is_ansi=self.theme.is_ansi, **kw)
@@ -65,15 +73,18 @@ class EloForcesTUI(
     def _set_msg(self, text: str, color: str = "") -> None:
         self.message = text
         self.message_color = color or self.theme.info
+        self._dirty = True
 
     def _clear_msg(self) -> None:
         self.message = ""
         self.message_color = ""
+        self._dirty = True
 
     def _switch_tab(self, tab: str) -> None:
         if tab != self.active_tab:
             self.active_tab = tab
             self._clear_msg()
+            self._dirty = True
 
     def _reload_profile(self) -> None:
         fresh = self.db.get_profile(self.profile["handle"])
@@ -123,33 +134,38 @@ class EloForcesTUI(
                 return "loss"
         return "idle"
 
-    def _active_gif_slot(self, *, for_side_panel: bool = False) -> tuple[str, bool, bool]:
-        """Return (gif_path, is_pixelated_builtin, loop)."""
+    def _active_gif_slot(self, *, for_side_panel: bool = False) -> tuple[str, str, bool]:
+        """Return (custom_gif_path, builtin_mood, loop)."""
         if not self._gif_enabled:
-            return "", False, True
+            return "", "", True
         if self.active_tab == "duel" and self.duel is not None:
             d = self.duel
             if d.phase in ("running", "judging"):
                 if time.time() < d.wa_flash_until and self.cfg.ui.wa_gif:
-                    return self.cfg.ui.wa_gif, False, False
+                    return self.cfg.ui.wa_gif, "", False
                 if self.cfg.ui.duel_gif:
-                    return self.cfg.ui.duel_gif, False, True
+                    return self.cfg.ui.duel_gif, "", True
             elif d.phase == "finished":
                 if d.outcome == "ac" and self.cfg.ui.ac_gif:
-                    return self.cfg.ui.ac_gif, False, True
+                    return self.cfg.ui.ac_gif, "", True
                 if d.outcome != "ac" and self.cfg.ui.timeout_gif:
-                    return self.cfg.ui.timeout_gif, False, True
+                    return self.cfg.ui.timeout_gif, "", True
 
         if for_side_panel:
             if self.cfg.ui.side_gif:
-                return self.cfg.ui.side_gif, False, True
+                return self.cfg.ui.side_gif, "", True
             if self.cfg.ui.animations:
                 mood = self._side_mood()
-                built = pixel_art.ensure_builtin_gif(xdg_data_dir(), mood=mood)
-                if built:
-                    _, _, default_loop = pixel_art.STATE_SPECS.get(mood, (1, 150, True))
-                    return str(built), True, default_loop
-        return "", False, True
+                _, _, default_loop = pixel_art.STATE_SPECS.get(mood, (1, 150, True))
+                return "", mood, default_loop
+        return "", "", True
+
+    def _mood_elapsed(self, mood: str) -> float:
+        now = time.monotonic()
+        if mood != self._last_mood:
+            self._last_mood = mood
+            self._mood_started_at = now
+        return max(0.0, now - self._mood_started_at)
 
     def _verify_and_resolve_review(self, contest_id: int, index: str, *, editorial: bool = False) -> None:
         handle = self.profile["handle"]
@@ -215,11 +231,27 @@ class EloForcesTUI(
             right_w = 0
         return compact, show_side, left_w, right_w
 
-    def _render_frame_strings(self, cols: int, rows: int) -> tuple[str, dict[str, int | str | bool] | None]:
-        """Build rendered screen text and optional Kitty GIF placement metadata."""
-        compact, show_side, left_w, right_w = self._compute_layout(cols)
+    def _build_left_box(self, compact: bool, left_w: int, rows: int) -> tuple[list[str], bool]:
+        is_duel = self.active_tab == "duel" and self.duel is not None
+        cache_key = (
+            self.active_tab,
+            left_w,
+            rows,
+            compact,
+            self.theme.name,
+            self.cfg.ui.border,
+            self.cfg.ui.icons,
+        )
+        # Reuse the dashboard left box during idle half-block animation ticks to avoid SQLite churn.
+        if (
+            not is_duel
+            and not self._dirty
+            and self._left_cache is not None
+            and self._left_cache_key == cache_key
+        ):
+            return self._left_cache
 
-        if self.active_tab == "duel" and self.duel is not None:
+        if is_duel:
             title = f"{self.icons['sword']} EloForces Duel"
             body = self._render_duel(left_w)
             use_outer_header = False
@@ -246,8 +278,16 @@ class EloForcesTUI(
             border_style=self.cfg.ui.border,
         )
         left_lines = left_box.split("\n")
+        if not is_duel:
+            self._left_cache_key = cache_key
+            self._left_cache = (left_lines, use_outer_header)
+        return left_lines, use_outer_header
+
+    def _render_frame_strings(self, cols: int, rows: int) -> tuple[str, dict[str, int | str | bool] | None]:
+        """Build rendered screen text and optional Kitty GIF placement metadata."""
+        compact, show_side, left_w, right_w = self._compute_layout(cols)
+        left_lines, use_outer_header = self._build_left_box(compact, left_w, rows)
         gif_spec: dict[str, int | str | bool] | None = None
-        header_rows = 0
 
         if show_side:
             # Borderless right-side pixel art with fixed height AND fixed y position (independent of left panel)
@@ -258,21 +298,25 @@ class EloForcesTUI(
             max_screen_art_h = max(4, rows - fixed_art_row - (1 if self.message else 0))
             art_h = min(int(self.cfg.ui.side_art_height), max_screen_art_h)
             mood = self._side_mood()
-            side_gif_path, is_pixel, should_loop = self._active_gif_slot(for_side_panel=True)
-            use_kitty_gif = bool(side_gif_path) and self._gif.is_supported and art_h >= 4
+            mood_elapsed = self._mood_elapsed(mood)
+            side_gif_path, builtin_mood, should_loop = self._active_gif_slot(for_side_panel=True)
+            use_kitty_gif = bool(side_gif_path or builtin_mood) and self._gif.is_supported and art_h >= 4
 
             if use_kitty_gif:
                 # Leave blank canvas on the right; Kitty draws crisp transparent GIF over it
                 art_lines = [" " * right_w for _ in range(art_h)]
+                self._last_halfblock_frame = None
             else:
                 art_lines = pixel_art.render_halfblock_art(
                     right_w,
                     art_h,
                     self._tick,
                     mood=mood,
+                    elapsed_sec=mood_elapsed,
                     theme=self.theme,
                     color_enabled=True,
                 )
+                self._last_halfblock_frame = (mood, pixel_art.frame_index_for_mood(mood, self._tick, elapsed_sec=mood_elapsed))
 
             right_total_h = art_pad_top + art_h
             canvas_h = max(left_h, right_total_h)
@@ -289,98 +333,139 @@ class EloForcesTUI(
             if use_kitty_gif:
                 gif_spec = {
                     "path": side_gif_path,
+                    "builtin_mood": builtin_mood,
                     "row": fixed_art_row,  # Always fixed, never shifts with left panel height
                     "col": left_w + 3,     # left_w + 2(gap) + 1(1-idx), no border
                     "max_rows": art_h,
                     "max_cols": right_w,
                     "loop": should_loop,
-                    "pixelated": is_pixel,
-                    "exact_fill": False,
                     "center_in_cols": right_w,
                 }
         else:
-            if use_outer_header:
-                header_rows = 1
-                out = f" {self._render_header(left_w)}\n{left_box}"
-            else:
-                out = left_box
-            gif_path, is_pixel, should_loop = self._active_gif_slot(for_side_panel=False)
-            if not compact and gif_path and self._gif.is_supported:
+            left_box = "\n".join(left_lines)
+            out = f" {self._render_header(left_w)}\n{left_box}" if use_outer_header else left_box
+            gif_path, builtin_mood, should_loop = self._active_gif_slot(for_side_panel=False)
+            if not compact and (gif_path or builtin_mood) and self._gif.is_supported:
                 text_height = len(out.split("\n")) + (1 if self.message else 0)
                 avail_gif_rows = max(0, rows - text_height - 2)
                 if avail_gif_rows >= 4:
                     gif_rows = min(self.cfg.ui.gif_height, avail_gif_rows)
                     gif_spec = {
                         "path": gif_path,
+                        "builtin_mood": builtin_mood,
                         "row": text_height + 2,
                         "col": max(2, (left_w - min(36, gif_rows * 3)) // 2),
                         "max_rows": gif_rows,
                         "max_cols": max(12, left_w - 4),
                         "loop": should_loop,
-                        "pixelated": is_pixel,
-                        "exact_fill": False,
                         "center_in_cols": 0,
                     }
 
         if self.message:
-            out += "\n " + self._c(self.message, self.message_color or self.theme.info)
+            msg_line = truncate_visible(self.message, max(10, cols - 2))
+            out += "\n " + self._c(msg_line, self.message_color or self.theme.info)
         return out, gif_spec
 
-    def _render(self) -> None:
-        cols, rows = term_size()
+    def _render(self, size: tuple[int, int] | None = None) -> None:
+        cols, rows = size if size is not None else term_size()
         resized = (cols, rows) != self._last_term_size
         tab_changed = self.active_tab != self._last_tab_rendered
+        full_clear = resized or self._force_full_clear
         self._last_term_size = (cols, rows)
         self._last_tab_rendered = self.active_tab
+        self._force_full_clear = False
 
         out, gif_spec = self._render_frame_strings(cols, rows)
+        self._dirty = False
 
-        if resized or tab_changed:
+        if full_clear or tab_changed:
             self._gif.clear()
-        clear_write(out + "\n", full_clear=resized)
+        if full_clear or tab_changed or out != self._last_rendered_out:
+            # No trailing newline: avoids scrolling row `rows` and shifting Kitty images.
+            clear_write(out, full_clear=full_clear)
+            self._last_rendered_out = out
 
         if gif_spec is not None:
-            self._gif.show(
-                str(gif_spec["path"]),
-                row=int(gif_spec["row"]),
-                col=int(gif_spec["col"]),
-                max_rows=int(gif_spec["max_rows"]),
-                max_cols=int(gif_spec["max_cols"]),
-                loop=bool(gif_spec["loop"]),
-                pixelated=bool(gif_spec["pixelated"]),
-                exact_fill=bool(gif_spec["exact_fill"]),
-                center_in_cols=int(gif_spec["center_in_cols"]),
-            )
+            builtin_mood = str(gif_spec.get("builtin_mood") or "")
+            if builtin_mood:
+                self._gif.show_media(
+                    f"builtin:ufo:{builtin_mood}:4",
+                    lambda m=builtin_mood: pixel_art.build_encoded_media(m, scale=4),
+                    row=int(gif_spec["row"]),
+                    col=int(gif_spec["col"]),
+                    max_rows=int(gif_spec["max_rows"]),
+                    max_cols=int(gif_spec["max_cols"]),
+                    loop=bool(gif_spec["loop"]),
+                    center_in_cols=int(gif_spec["center_in_cols"]),
+                )
+            else:
+                self._gif.show(
+                    str(gif_spec["path"]),
+                    row=int(gif_spec["row"]),
+                    col=int(gif_spec["col"]),
+                    max_rows=int(gif_spec["max_rows"]),
+                    max_cols=int(gif_spec["max_cols"]),
+                    loop=bool(gif_spec["loop"]),
+                    center_in_cols=int(gif_spec["center_in_cols"]),
+                )
         else:
             self._gif.clear()
 
+    def _next_wait(self, show_side: bool) -> tuple[bool, float]:
+        """Return (active_anim, poll_timeout_sec)."""
+        now = time.time()
+        duel_active = (
+            self.active_tab == "duel"
+            and self.duel is not None
+            and (
+                self.duel.phase in ("running", "judging")
+                or now < self.duel.ac_burst_until
+                or (self.duel.crash_started_at > 0 and now - self.duel.crash_started_at < 2.2)
+            )
+        )
+        hb_side = show_side and not self._gif.is_supported and self.cfg.ui.animations
+        if not self.cfg.ui.animations:
+            return False, (0.35 if duel_active else 0.5)
+        if hb_side:
+            mood = self._side_mood()
+            delay_ms = pixel_art.STATE_SPECS.get(mood, (1, 150, True))[1]
+            return True, max(0.05, min(0.18, delay_ms / 1000.0))
+        if duel_active:
+            return True, 0.18
+        return False, 0.5
+
     def run(self, *, duel_only: bool = False) -> None:
         self._alt.enter()
+        needs_render = True
         try:
             while self.running:
                 self._check_timer()
-                self._render()
-                _, show_side, _, _ = self._compute_layout(term_size()[0])
-                active_anim = self.cfg.ui.animations and (
-                    (
-                        self.active_tab == "duel"
-                        and self.duel is not None
-                        and (
-                            self.duel.phase in ("running", "judging")
-                            or time.time() < self.duel.ac_burst_until
-                            or (self.duel.crash_started_at > 0 and time.time() - self.duel.crash_started_at < 2.2)
-                        )
-                    )
-                    or (show_side and not self._gif.is_supported)
-                )
-                wait = 0.18 if active_anim else 0.35
+                sz = term_size()
+                _, show_side, _, _ = self._compute_layout(sz[0])
+                active_anim, wait = self._next_wait(show_side)
+                duel_running = self.active_tab == "duel" and self.duel is not None and self.duel.phase in ("running", "judging")
+                resized = sz != self._last_term_size
+                hb_due = False
+                if show_side and not self._gif.is_supported and self.cfg.ui.animations:
+                    mood = self._side_mood()
+                    fi = pixel_art.frame_index_for_mood(mood, self._tick, elapsed_sec=self._mood_elapsed(mood))
+                    hb_due = self._last_halfblock_frame != (mood, fi)
+
+                if needs_render or self._dirty or self._force_full_clear or resized or active_anim or duel_running or hb_due:
+                    self._render(size=sz)
+                    needs_render = False
+
                 key = read_key(timeout=wait)
                 if consume_resize_flag():
                     self._gif.clear()
+                    needs_render = True
                     continue
-                self._tick += 1
+                if active_anim or duel_running:
+                    self._tick += 1
                 if key is not None:
                     self._handle_key(key, duel_only=duel_only)
+                    self._dirty = True
+                    needs_render = True
         finally:
             self._stop_polling()
             self._gif.clear()

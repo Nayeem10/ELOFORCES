@@ -2,26 +2,40 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any
 
 
 BASE_URL = "https://codeforces.com/api"
 USER_AGENT = "EloForces-CLI/2.0"
+_THREAD_LOCAL = threading.local()
 
 
 class CFAPIError(RuntimeError):
     """Friendly error raised when Codeforces API cannot fulfill a request."""
 
 
+def _session():
+    import requests  # lazy import keeps CLI startup snappy
+
+    sess = getattr(_THREAD_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        sess.headers["User-Agent"] = USER_AGENT
+        _THREAD_LOCAL.session = sess
+    return sess
+
+
 def _get_json(endpoint: str, params: dict[str, Any] | None = None, *, timeout: int = 12, retries: int = 2) -> Any:
     import requests  # lazy import keeps CLI startup snappy
 
+    sess = _session()
     url = f"{BASE_URL}/{endpoint}"
     last_err: Exception | None = None
     for attempt in range(retries + 1):
         try:
-            resp = requests.get(url, params=params, headers={"User-Agent": USER_AGENT}, timeout=timeout)
+            resp = sess.get(url, params=params, timeout=timeout)
             if resp.status_code == 429 or resp.status_code >= 500:
                 last_err = CFAPIError(f"Codeforces returned HTTP {resp.status_code}. Try again shortly.")
                 if attempt < retries:
@@ -91,7 +105,7 @@ def fetch_all_solved(handle: str) -> list[tuple[int, str, int]]:
             continue
         key = (int(cid), str(idx))
         ts = int(sub.get("creationTimeSeconds", 0) or 0)
-        if key not in earliest or (ts > 0 and ts < earliest[key]):
+        if key not in earliest or (ts > 0 and (earliest[key] == 0 or ts < earliest[key])):
             earliest[key] = ts
     return [(cid, idx, ts) for (cid, idx), ts in earliest.items()]
 
@@ -110,8 +124,8 @@ def fetch_submissions_in_window(
     """
     subs = fetch_recent_submissions(handle, count=50)
     if len(subs) >= 50:
-        oldest_ts = min(int(s.get("creationTimeSeconds", 0) or 0) for s in subs)
-        if oldest_ts > started_at:
+        timestamps = [ts for s in subs if (ts := int(s.get("creationTimeSeconds", 0) or 0)) > 0]
+        if not timestamps or min(timestamps) > started_at:
             subs = list(_get_json("user.status", {"handle": handle}, timeout=25, retries=2))
 
     return [
@@ -146,8 +160,4 @@ def has_solved_problem(handle: str, contest_id: int, index: str) -> tuple[bool, 
 
 def problem_url(contest_id: int, index: str) -> str:
     return f"https://codeforces.com/problemset/problem/{contest_id}/{index}"
-
-
-def submit_url(contest_id: int, index: str) -> str:
-    return f"https://codeforces.com/problemset/submit/{contest_id}/{index}"
 
